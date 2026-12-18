@@ -87,6 +87,17 @@ impl ClientViewClientHost for Client {
 
 #[test]
 fn client_reads_and_rotation_keep_literal_values_across_the_host_call() {
+    // The generated host dispatch's debug frames, nested through the guest and the transport, fill
+    // the 2 MiB test thread's stack once the client registrar roles are in the wire core.
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(client_reads_and_rotation_keep_literal_values)
+        .unwrap()
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
+fn client_reads_and_rotation_keep_literal_values() {
     install_counter();
     let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
     let mut client = Client {
