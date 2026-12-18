@@ -76,10 +76,10 @@ if [ "${HOSTED:-false}" = true ] && [ -z "${HORIZON_NO_SCCACHE:-}" ] \
   if [ -x "$sccache_bin" ] && "$sccache_bin" --version 2>/dev/null | grep -q "$sccache_version"; then
     {
       echo "RUSTC_WRAPPER=$(pwd)/tools/ci/compiler-cache.sh"
-      echo "CARGO_INCREMENTAL=0"
       echo "SCCACHE_CLIENT_SIDE=1"
       if { [ -n "${SCCACHE_GHA_CACHE_URL:-}" ] || [ -n "${ACTIONS_RESULTS_URL:-}" ] || [ -n "${ACTIONS_CACHE_URL:-}" ]; } \
          && { [ -n "${SCCACHE_GHA_RUNTIME_TOKEN:-}" ] || [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; }; then
+        echo "CARGO_INCREMENTAL=0"
         echo "SCCACHE_GHA_ENABLED=on"
         echo "SCCACHE_GHA_VERSION=horizon-sccache-v1"
         case "${GITHUB_EVENT_NAME:-} ${GITHUB_REF:-}" in
