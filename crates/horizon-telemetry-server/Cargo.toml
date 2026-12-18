@@ -34,7 +34,7 @@ http-body-util = "0.1"
 # 0.1.49 build counts bits without POPCNT under MSVC, and `horizon-threads`' heap-owner
 # report uses the vendored `mi_thread_id` export.
 [patch.crates-io]
-libmimalloc-sys = { path = "../../crates/libmimalloc-sys" }
+libmimalloc-sys = { path = "../../third_party/libmimalloc-sys" }
 
 [profile.release]
 strip = true
