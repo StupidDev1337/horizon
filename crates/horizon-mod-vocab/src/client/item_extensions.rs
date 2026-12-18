@@ -2,13 +2,14 @@
 //! resource load (`register_client_item_extensions`): how an item draws its
 //! armour layers and colour, rebuilt with the equipment resource bindings.
 
+use crate::wire::{Reader, Wire, WireError, Writer};
 use std::sync::Arc;
 
 use crate::{ClientHost, ItemKey, ItemStack, ModelPart};
 
 /// The equipment asset's material list used for this piece.
-// no wire: selects a material list during a local client draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
 pub enum EquipmentLayerType {
     /// Adult head, chest and feet.
@@ -21,9 +22,9 @@ pub enum EquipmentLayerType {
 
 /// A model baked from a registered [`ModelPart`] tree on this resource load.
 /// Stale references select the vanilla model without disabling the provider.
-// no wire: indexes this client's resource-load model table.
 // exhaustive: its fields are private, so mods cannot build or destructure it
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(horizon_mod_api_macros::Wire)]
 pub struct ArmorModelRef {
     generation: u64,
     index: u32,
@@ -53,9 +54,9 @@ impl ArmorModelRef {
 
 /// An atlas sprite bound during this resource load, or [`Self::DEFAULT`] for
 /// the original texture. Stale references select the default.
-// no wire: indexes this client's resource-load texture table.
 // exhaustive: its fields are private, so mods cannot build or destructure it
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(horizon_mod_api_macros::Wire)]
 pub struct ArmorTextureRef {
     generation: u64,
     index: u32,
@@ -183,6 +184,8 @@ pub trait ClientItemExtensions: Send + Sync + 'static {
         ArmorTextureRef::DEFAULT
     }
 }
+
+crate::wire::wire_handlers::handler!(dyn ClientItemExtensions, "ClientItemExtensions");
 
 /// Client resource-load registration. Models, textures and item providers
 /// refresh together. No registration carries over to the next resource load.
