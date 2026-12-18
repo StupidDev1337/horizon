@@ -776,7 +776,7 @@ fn baseline_block_section_from_nbt<'r>(
             .map_or(0, |s| s.get(index).unwrap()) as usize;
         section.set(index, resolved[id])?;
     }
-    section.extra = container.extra;
+    section.extra = (!container.extra.is_empty()).then(|| Box::new(container.extra));
     Ok(section)
 }
 
