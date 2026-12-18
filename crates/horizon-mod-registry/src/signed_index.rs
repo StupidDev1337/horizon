@@ -11,9 +11,10 @@ use horizon_release_sign::{
     sha256_hex,
 };
 use std::{
-    io::Read,
+    io::{self, Read},
+    net::{SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
@@ -28,53 +29,107 @@ pub(super) struct Cache {
     // Keep the roles and sequence checkpoint beside the database on the service's volume.
     records: Option<PathBuf>,
     current: Arc<Mutex<Option<Entry>>>,
+    lookup: Arc<Mutex<()>>,
 }
 
 impl Cache {
     pub(super) fn new(database: &Path) -> Self {
         Self {
-            records: (database != Path::new(":memory:")).then(|| database.with_extension("dist")),
+            records: (database != Path::new(":memory:")).then(|| {
+                if database
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("dist"))
+                {
+                    database.with_extension("dist-records")
+                } else {
+                    database.with_extension("dist")
+                }
+            }),
             current: Arc::default(),
+            lookup: Arc::default(),
         }
     }
 }
 
 pub(super) async fn serve(State(app): State<App>) -> Result<Response, Refusal> {
-    let cache = &app.0.signed_index;
     let unavailable = || {
         Refusal::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "The signed registry is unavailable.",
         )
     };
-    let mut current = cache.current.clone().lock_owned().await;
-    let body = if let Some((_, body)) = current.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
-        body.clone()
-    } else {
-        let records = cache.records.clone().ok_or_else(unavailable)?;
-        // A disconnected request must not release the lock while its worker is still fetching.
-        tokio::task::spawn_blocking(move || {
-            let body = fetch(&records)
-                .map_err(|error| eprintln!("signed registry refresh failed: {error}"));
-            *current = Some((Instant::now(), body.clone()));
-            body
-        })
+    // Include time queued behind an existing refresh and any OS-level delays.
+    let deadline = Instant::now() + DEADLINE;
+    let body = tokio::time::timeout_at(deadline.into(), cached(app, deadline))
         .await
         .map_err(|_| unavailable())?
-    };
+        .map_err(|_| unavailable())?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/json"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        body.map_err(|()| unavailable())?,
+        body,
     )
         .into_response())
 }
 
-fn fetch(records: &Path) -> Result<Bytes, String> {
-    let agent = ureq::AgentBuilder::new().redirects(0).build();
-    let deadline = Instant::now() + DEADLINE;
+async fn cached(app: App, deadline: Instant) -> Result<Bytes, ()> {
+    let cache = &app.0.signed_index;
+    let mut current = cache.current.clone().lock_owned().await;
+    if let Some((_, body)) = current.as_ref().filter(|(at, _)| at.elapsed() < FRESH) {
+        return body.clone();
+    }
+    // A disconnected request must not release the lock while its worker is still fetching.
+    tokio::task::spawn_blocking(move || {
+        let body = fetch(&app, deadline)
+            .map_err(|error| eprintln!("signed registry refresh failed: {error}"));
+        *current = Some((Instant::now(), body.clone()));
+        body
+    })
+    .await
+    .map_err(|_| ())?
+}
+
+// ureq's request timeout excludes getaddrinfo. A stalled system lookup can outlive
+// the request, so allow only one outstanding lookup even across cache expirations.
+fn resolve_before(
+    gate: &Arc<Mutex<()>>,
+    deadline: Instant,
+    lookup: impl FnOnce() -> io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> io::Result<Vec<SocketAddr>> {
+    let permit = gate
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| io::ErrorKind::WouldBlock)?;
+    let (send, receive) = mpsc::sync_channel(1);
+    std::thread::Builder::new().spawn(move || {
+        let result = lookup();
+        drop(permit);
+        let _ = send.send(result);
+    })?;
+    receive
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| io::ErrorKind::TimedOut)?
+}
+
+fn fetch(app: &App, deadline: Instant) -> Result<Bytes, String> {
+    let cache = &app.0.signed_index;
+    let records = cache
+        .records
+        .as_deref()
+        .ok_or("no persistent registry storage")?;
+    let gate = cache.lookup.clone();
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(deadline.saturating_duration_since(Instant::now()))
+        .resolver(move |addr: &str| {
+            let addr = addr.to_owned();
+            resolve_before(&gate, deadline, move || {
+                addr.to_socket_addrs().map(Iterator::collect)
+            })
+        })
+        .build();
     let get = |url: &str, limit: usize| -> Result<Option<Vec<u8>>, String> {
         let now = Instant::now();
         if now >= deadline {
@@ -99,12 +154,13 @@ fn fetch(records: &Path) -> Result<Bytes, String> {
         }
         Ok(Some(bytes))
     };
-    refresh(records, &Anchor::built_in(), get)
+    refresh(records, &Anchor::built_in(), &app.0.ratings, get)
 }
 
 fn refresh(
     records: &Path,
     anchor: &Anchor,
+    database: &std::sync::Mutex<crate::ratings::Ratings>,
     mut get: impl FnMut(&str, usize) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<Bytes, String> {
     dist_store::private_dir(records, anchor)?;
@@ -143,6 +199,14 @@ fn refresh(
     if refreshed.roles != dist::WalkEnd::Current || received.as_ref() != Some(&list.digest) {
         return Err("the mirror did not supply a current verified registry".into());
     }
+    let accepted = database
+        .lock()
+        .map_err(|_| "registry database lock failed")?
+        .accept_catalogue(list)
+        .map_err(|e| e.to_string())?;
+    if !accepted {
+        return Err("the signed registry conflicts with the database checkpoint".into());
+    }
     let registry = refreshed.snapshot.registry()?;
     let pin = &registry.index;
     if pin.size > MAX_INDEX {
@@ -172,6 +236,40 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn stalled_dns_times_out_and_cannot_accumulate_workers() {
+        let gate = Arc::default();
+        let (release, stalled) = mpsc::channel();
+        let result = resolve_before(
+            &gate,
+            Instant::now() + Duration::from_millis(20),
+            move || {
+                let _ = stalled.recv_timeout(Duration::from_secs(5));
+                Ok(Vec::new())
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let retry = resolve_before(&gate, Instant::now() + DEADLINE, || Ok(Vec::new()));
+        assert_eq!(retry.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        release.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_database_named_like_the_checkpoint_still_has_private_storage() {
+        let dir = std::env::temp_dir().join(format!("registry-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let database = dir.join("ratings.dist");
+        let ratings = crate::ratings::Ratings::open(&database).unwrap();
+        let cache = Cache::new(&database);
+        dist_store::private_dir(cache.records.as_ref().unwrap(), &Anchor::built_in()).unwrap();
+        assert_eq!(
+            Cache::new(&dir.join("registry.sqlite3")).records.unwrap(),
+            dir.join("registry.dist")
+        );
+        drop(ratings);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn only_a_freshly_accepted_registry_can_publish_its_object() {
         let key = SigningKey::generate().unwrap().0;
         let sign = |kind, seq, body: serde_json::Value| {
@@ -194,7 +292,10 @@ mod tests {
             root: Root::new(vec![key.public()], 1).unwrap(),
             chain: &[&roles],
         };
-        let records = std::env::temp_dir().join(format!("registry-{}", anchor.root.digest()));
+        let dir = std::env::temp_dir().join(format!("registry-{}", anchor.root.digest()));
+        std::fs::create_dir(&dir).unwrap();
+        let records = dir.join("registry.dist");
+        let database_path = dir.join("registry.sqlite3");
         let index = br#"{"schema":1,"projects":[]}"#;
         let digest = sha256_hex(index);
         let list = |seq| {
@@ -208,7 +309,9 @@ mod tests {
             )
         };
         let load = |registry: Option<Vec<u8>>, object: &[u8]| {
-            refresh(&records, &anchor, |url, _| match url {
+            let database =
+                std::sync::Mutex::new(crate::ratings::Ratings::open(&database_path).unwrap());
+            refresh(&records, &anchor, &database, |url, _| match url {
                 "https://dl.playhorizon.dev/dist/registry.json" => Ok(registry.clone()),
                 "https://dl.playhorizon.dev/dist/roles-2.json" => Ok(None),
                 _ if url == format!("https://dl.playhorizon.dev/mods/objects/{digest}") => {
@@ -223,6 +326,10 @@ mod tests {
         assert!(load(Some(b"invalid".to_vec()), index).is_err());
         assert!(load(Some(list(2)), br#"{"schema":2,"projects":[]}"#).is_err());
         assert_eq!(load(Some(list(2)), index).unwrap().as_ref(), index);
-        std::fs::remove_dir_all(records).unwrap();
+        // A recovery with only the SQLite backup must still reject an older signed list.
+        std::fs::remove_dir_all(&records).unwrap();
+        assert!(load(Some(list(1)), index).is_err());
+        assert_eq!(load(Some(list(2)), index).unwrap().as_ref(), index);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
