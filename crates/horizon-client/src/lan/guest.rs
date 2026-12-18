@@ -16,7 +16,7 @@ use horizon_core::{
     position::BlockPos,
 };
 use horizon_protocol::{
-    attachment_sync,
+    attachment_sync, head_rotation_sync,
     item::Stack,
     packets::{
         configuration::{ClientInformation, CustomPayload},
@@ -332,6 +332,9 @@ pub struct Guest {
     pub entity_id: i32,
     pub sender: PlayerSender,
     pub latency: Arc<AtomicI32>,
+    /// EWMA latency jitter in milliseconds (updated from `latency` deltas).
+    pub jitter_ms: u16,
+    pub(super) last_latency_ms: i32,
     pub info: ClientInformation,
     pub brand: String,
     pub recipe_sync: super::recipes::PlayerRecipeSync,
@@ -580,6 +583,9 @@ pub struct Guest {
     /// swapped with `armor` so each player compares against their own
     /// snapshot. In `EquipmentSlot` order.
     pub location_equipment: [Option<ItemStack>; 8],
+    /// A spectator exit owes the worn equipment one location-changed run
+    /// (`Game::force_location_effects`); swapped the same way.
+    pub force_location_effects: bool,
     pub offhand: Option<ItemStack>,
     /// `EquipmentSlot.BODY` and `SADDLE`, kept and saved like `Game::equipment`.
     pub equipment: horizon_items::equipment::Equipment,
@@ -999,6 +1005,8 @@ impl Guest {
             entity_id,
             sender: j.sender,
             latency: j.latency,
+            jitter_ms: 0,
+            last_latency_ms: 0,
             view_distance: i32::from(j.info.view_distance).max(2).min(view_distance),
             info: j.info,
             brand: j.brand,
@@ -1102,6 +1110,7 @@ impl Guest {
             inventory: vec![None; 36],
             armor: [None, None, None, None],
             location_equipment: Default::default(),
+            force_location_effects: false,
             offhand: None,
             equipment: Default::default(),
             equipment_cache: Default::default(),
@@ -1257,6 +1266,14 @@ impl Guest {
     /// offers it).
     pub fn negotiated_attachment_sync(&self) -> bool {
         crate::raw_payloads::negotiated(self.sender.payload_transport(), attachment_sync::CHANNEL)
+    }
+    /// Whether the guest's play epoch has head rotation sync negotiated (a vanilla client
+    /// never offers it).
+    pub fn negotiated_head_rotation_sync(&self) -> bool {
+        crate::raw_payloads::negotiated(
+            self.sender.payload_transport(),
+            head_rotation_sync::CHANNEL,
+        )
     }
     /// Whether the guest's play epoch has both `horizon:general_entity` and
     /// `horizon:attachment_sync` negotiated: only such clients are paired with

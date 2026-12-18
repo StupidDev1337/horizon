@@ -127,6 +127,7 @@ Game workspace (root `Cargo.toml`); `launcher/` and `crates/horizon-telemetry-se
 | `horizon-cosmetics` | Cosmetic items Horizon clients draw on players (off by default): the item format, bones and animations ([cosmetics.md](cosmetics.md)) |
 | `horizon-name-tag` | Own-name-tag extra: your name over your head in third person, plugged in by `horizon-official` ([extras.md](extras.md)) |
 | `horizon-pregen` | Chunk-pregeneration extra: offers `/pregen` in the player's own single-player and LAN worlds ([extras.md](extras.md)) |
+| `horizon-pvp-hud` | PvP & HUD's HUD widgets (keystrokes, CPS, reach, speed, combo, their places): their lines, sizes and layout, re-exported by `horizon-client-render` as `pvp_hud` ([pvp.md](pvp.md)) |
 | `horizon-addresses` | Every built-in address of an outside service vanilla doesn't contact (Horizon layer; [layers.md](layers.md#built-in-addresses)) |
 | `horizon-friends`, `horizon-relay` | Play with Friends: invite codes, encrypted tunnel, the relay ([play-with-friends.md](play-with-friends.md)) |
 | `horizon-mod-package`, `cargo-horizon-mod` | Content mods (`.hmod`: manifest, content fence, no code), the registry index and `.hpack`, and `cargo horizon-mod` (`new`, `build`, `run`, `check`, `registry`) ([mods.md](mods.md)). Code mods are native, built by the launcher ([native-mods.md](native-mods.md)) |
@@ -148,7 +149,7 @@ Game workspace (root `Cargo.toml`); `launcher/` and `crates/horizon-telemetry-se
 | `horizon-port-pack-cli` | The `horizon-port-pack` command (import, inventory, fetch, carry, report, check, events, port) with Horizon's download policy |
 | `horizon-optifine` | OptiFine-format pack files below every feature that reads them: `.properties`, the name/range/block matchers, paths and `optifine/` folders, and custom entity models (`cem/`: `.jem`/`.jpm` parsing and baking) |
 | `horizon-polytone` | Polytone-format pack files (`assets/*/polytone/`), read clean-room from the public wiki: targets, biome and dimension modifiers and their environment attribute layers (#11486) |
-| `horizon-pack-formats` | The OptiFine and Polytone glue on the engine's pack-format extension points (`horizon-client-render/src/pack_hooks.rs`): pack colours, emissive suffixes, custom skies, lightmap pictures and item durability bars, installed by `horizon-mod-host` in `main_with` at startup, before any pack loads (platform; [layers.md](layers.md)) |
+| `horizon-pack-formats` | The OptiFine and Polytone glue on the engine's pack-format extension points (`horizon-client-render/src/pack_hooks.rs`): pack colours, emissive suffixes, custom skies, lightmap pictures, item durability bars and mob texture tables, installed by `horizon-mod-host` in `main_with` at startup, before any pack loads (platform; [layers.md](layers.md)) |
 | `horizon-shader-api` | Horizon's own WGSL shader packs ([api/shaders.md](api/shaders.md)): `horizon-shaders.toml`, the `.hshader` package; shared by the game, the launcher and the registry |
 | `horizon-shaders` | Shader packs (the `shaders/` folder format), rebuilt clean-room from a written spec of the format; no wgpu |
 | `horizon-theme` | Design tokens and fonts for the launcher, the game's own menus and the website |
